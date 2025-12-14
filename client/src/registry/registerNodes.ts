@@ -11,6 +11,8 @@ import { serializeNode, deserializeNode } from './serializers';
 import { ImageNode } from '../components/nodes/ImageNode';
 import { VideoNode } from '../components/nodes/VideoNode';
 import { RichTextNode } from '../components/nodes/RichTextNode';
+import { CommentNode } from '../components/nodes/CommentNode';
+import { GroupNode } from '../components/nodes/GroupNode';
 import type { NodeRegistryEntry } from './types';
 
 /**
@@ -49,6 +51,30 @@ const richTextNodeEntry: NodeRegistryEntry = {
 };
 
 /**
+ * 评论节点注册配置
+ * 需求: 9.1, 9.2, 9.3, 9.4, 9.5
+ */
+const commentNodeEntry: NodeRegistryEntry = {
+  type: 'comment',
+  component: CommentNode,
+  toolbarActions: ['delete'], // 评论节点只支持删除操作
+  serialize: serializeNode,
+  deserialize: deserializeNode,
+};
+
+/**
+ * 分组节点注册配置
+ * 需求: 10.1, 10.2, 10.3, 10.4, 10.5
+ */
+const groupNodeEntry: NodeRegistryEntry = {
+  type: 'group',
+  component: GroupNode,
+  toolbarActions: ['delete'], // 分组节点支持删除操作（解散分组）
+  serialize: serializeNode,
+  deserialize: deserializeNode,
+};
+
+/**
  * 注册所有内置节点类型
  */
 export function registerBuiltInNodes(): void {
@@ -61,6 +87,12 @@ export function registerBuiltInNodes(): void {
   }
   if (!NodeRegistry.has('richtext')) {
     NodeRegistry.register(richTextNodeEntry);
+  }
+  if (!NodeRegistry.has('comment')) {
+    NodeRegistry.register(commentNodeEntry);
+  }
+  if (!NodeRegistry.has('group')) {
+    NodeRegistry.register(groupNodeEntry);
   }
 }
 

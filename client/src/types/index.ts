@@ -103,3 +103,6 @@ export type ToolbarAction =
 
 // 主题类型
 export type Theme = 'light' | 'dark' | 'system'
+
+// 画布交互模式
+export type CanvasMode = 'default' | 'comment'

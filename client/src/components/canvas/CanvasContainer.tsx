@@ -9,20 +9,24 @@
  * - 支持空格+拖拽平移画布
  * - 支持拖拽上传图片和视频
  * - 上下文工具栏
+ * - 节点连线功能
+ * - 撤销/重做功能
  * 
- * 需求: 1.3, 1.4, 2.1, 2.2, 3.1, 4.1, 6.1, 6.2, 6.3, 6.4, 6.5
+ * 需求: 1.3, 1.4, 2.1, 2.2, 3.1, 4.1, 6.1, 6.2, 6.3, 6.4, 6.5, 8.1, 8.2, 8.3, 8.4, 8.5, 11.1, 11.2, 11.3, 11.4
  */
 
-import { useCallback, useMemo, useState, useRef, DragEvent, MouseEvent as ReactMouseEvent } from 'react';
+import { useCallback, useMemo, useState, useRef, useEffect, DragEvent, MouseEvent as ReactMouseEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   ReactFlow,
   Background,
   BackgroundVariant,
   MiniMap,
   Controls,
-  useNodesState,
-  useEdgesState,
   useReactFlow,
+  addEdge,
+  ConnectionLineType,
+  applyNodeChanges,
+  applyEdgeChanges,
   type Node,
   type Edge,
   type OnNodesChange,
@@ -46,10 +50,20 @@ import { calculateToolbarPosition } from '../../utils/toolbar';
 import { setStatusTag, getStatusTag, supportsStatusTag } from '../../utils/statusTag';
 import { getNodeTypes, registerBuiltInNodes, NodeRegistry } from '../../registry';
 import { ImageCropProvider } from '../nodes/ImageCropContext';
-import type { ImageNodeData, CropArea, ToolbarAction, StatusTag } from '../../types';
+import { LabeledEdge } from '../edges/LabeledEdge';
+import { createEdgeFromConnection, isValidConnection } from '../../utils/edge';
+import type { ImageNodeData, CropArea, ToolbarAction, StatusTag, CanvasMode } from '../../types';
+import { getCommentNodeData } from '../nodes/CommentNode';
+import { createGroup, ungroupNodes, getGroupChildren, isGroupNode } from '../../utils/group';
+import { useCanvasStore } from '../../store/canvasStore';
 
 // 注册内置节点类型
 registerBuiltInNodes();
+
+// 自定义连线类型映射 - 需求 8.2
+const edgeTypes = {
+  labeled: LabeledEdge,
+};
 
 // 组件 Props 接口
 export interface CanvasContainerProps {
@@ -62,7 +76,7 @@ export interface CanvasContainerProps {
 
 // 生成唯一 ID
 function generateId(): string {
-  return `node-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+  return `node-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`;
 }
 
 /**
@@ -82,9 +96,31 @@ export function CanvasContainer({
   const { uploadImage, uploadState: imageUploadState } = useImageUpload();
   const { uploadVideo, uploadState: videoUploadState } = useVideoUpload();
   
-  // 节点和连线状态
-  const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
-  const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
+  // 使用 Zustand store 管理节点和连线状态 - 需求 11.3
+  const nodes = useCanvasStore((state) => state.nodes);
+  const edges = useCanvasStore((state) => state.edges);
+  const setNodes = useCanvasStore((state) => state.setNodes);
+  const setEdges = useCanvasStore((state) => state.setEdges);
+  
+  // 初始化节点和连线
+  const isInitialized = useRef(false);
+  useEffect(() => {
+    if (!isInitialized.current && (initialNodes.length > 0 || initialEdges.length > 0)) {
+      setNodes(initialNodes);
+      setEdges(initialEdges);
+      isInitialized.current = true;
+    }
+  }, [initialNodes, initialEdges, setNodes, setEdges]);
+  
+  // 处理节点变更的回调
+  const onNodesChange = useCallback((changes: NodeChange[]) => {
+    setNodes((nds) => applyNodeChanges(changes, nds));
+  }, [setNodes]);
+  
+  // 处理连线变更的回调
+  const onEdgesChange = useCallback((changes: EdgeChange[]) => {
+    setEdges((eds) => applyEdgeChanges(changes, eds));
+  }, [setEdges]);
   
   // 当前拖拽的节点 ID（用于显示对齐辅助线）
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
@@ -106,11 +142,11 @@ export function CanvasContainer({
     nodeId: string | null;
   }>({ visible: false, position: { x: 0, y: 0 }, nodeId: null });
   
+  // 画布交互模式 - 需求 9.1
+  const [canvasMode, setCanvasMode] = useState<CanvasMode>('default');
+  
   // 获取节点类型映射
   const nodeTypes = useMemo(() => getNodeTypes(), []);
-  
-  // 保留 setEdges 供后续使用
-  void setEdges;
   
   // 打开 Lightbox 回调
   const handleOpenLightbox = useCallback((src: string, type: 'image' | 'video') => {
@@ -169,12 +205,32 @@ export function CanvasContainer({
     return getStatusTag(node.data);
   }, [statusTagMenuState.nodeId, nodes]);
   
+  // 进入评论模式 - 需求 9.1
+  const handleEnterCommentMode = useCallback(() => {
+    setCanvasMode('comment');
+  }, []);
+  
+  // 退出评论模式
+  const handleExitCommentMode = useCallback(() => {
+    setCanvasMode('default');
+  }, []);
+  
   // 工具栏操作 Hook - 需求 6.5
-  const { handleAction } = useToolbarActions({
+  const { handleAction: originalHandleAction } = useToolbarActions({
     nodes,
     setNodes,
     onOpenLightbox: handleOpenLightbox,
   });
+  
+  // 包装工具栏操作，处理评论按钮 - 需求 9.1
+  const handleAction = useCallback((nodeId: string, action: ToolbarAction) => {
+    if (action === 'comment') {
+      // 点击评论按钮进入评论模式
+      handleEnterCommentMode();
+    } else {
+      originalHandleAction(nodeId, action);
+    }
+  }, [originalHandleAction, handleEnterCommentMode]);
   
   // 获取选中的节点
   const selectedNode = useMemo(() => {
@@ -274,13 +330,155 @@ export function CanvasContainer({
     [onEdgesChange, externalOnEdgesChange]
   );
 
-  // 处理新连接
+  // 处理新连接 - 需求 8.1, 8.2
   const handleConnect: OnConnect = useCallback(
     (connection: Connection) => {
+      // 验证连线是否有效
+      if (!isValidConnection(connection, edges)) {
+        return;
+      }
+      
+      // 创建新连线
+      const newEdge = createEdgeFromConnection(connection);
+      if (newEdge) {
+        setEdges(eds => addEdge(newEdge, eds));
+      }
+      
       externalOnConnect?.(connection);
     },
-    [externalOnConnect]
+    [edges, setEdges, externalOnConnect]
   );
+  
+  // 处理键盘事件 - 需求 8.5: 选中连线按删除键移除
+  const handleKeyDown = useCallback((event: ReactKeyboardEvent) => {
+    // 检查是否按下删除键（Delete 或 Backspace）
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      // 获取选中的连线
+      const selectedEdges = edges.filter(edge => edge.selected);
+      
+      if (selectedEdges.length > 0) {
+        // 删除选中的连线
+        const selectedEdgeIds = new Set(selectedEdges.map(e => e.id));
+        setEdges(eds => eds.filter(edge => !selectedEdgeIds.has(edge.id)));
+      }
+    }
+  }, [edges, setEdges]);
+  
+  // 创建分组 - 需求 10.1, 10.2
+  const handleCreateGroup = useCallback(() => {
+    const selectedNodes = nodes.filter(n => n.selected);
+    
+    if (selectedNodes.length < 2) {
+      console.warn('至少需要选择 2 个节点才能创建分组');
+      return;
+    }
+    
+    const result = createGroup(selectedNodes);
+    if (!result) {
+      console.warn('无法创建分组：选中的节点不符合条件');
+      return;
+    }
+    
+    const { groupNode, updatedNodes } = result;
+    
+    // 更新节点状态
+    setNodes(nds => {
+      // 移除原来的选中节点
+      const remainingNodes = nds.filter(n => !selectedNodes.some(sn => sn.id === n.id));
+      // 添加分组节点和更新后的子节点
+      return [...remainingNodes, groupNode, ...updatedNodes];
+    });
+  }, [nodes, setNodes]);
+  
+  // 解散分组 - 需求 10.5
+  const handleUngroupNodes = useCallback(() => {
+    const selectedNodes = nodes.filter(n => n.selected);
+    
+    // 找到选中的分组节点
+    const selectedGroups = selectedNodes.filter(n => isGroupNode(n));
+    
+    if (selectedGroups.length === 0) {
+      console.warn('没有选中分组节点');
+      return;
+    }
+    
+    setNodes(nds => {
+      let updatedNodes = [...nds];
+      
+      for (const groupNode of selectedGroups) {
+        // 获取分组的子节点
+        const childNodes = getGroupChildren(groupNode.id, updatedNodes);
+        
+        // 解散分组，恢复子节点为独立节点
+        const restoredNodes = ungroupNodes(groupNode, childNodes);
+        
+        // 移除分组节点和原来的子节点
+        updatedNodes = updatedNodes.filter(
+          n => n.id !== groupNode.id && !childNodes.some(cn => cn.id === n.id)
+        );
+        
+        // 添加恢复后的独立节点
+        updatedNodes = [...updatedNodes, ...restoredNodes];
+      }
+      
+      return updatedNodes;
+    });
+  }, [nodes, setNodes]);
+  
+  // 添加全局键盘事件监听 - 需求 8.5, 9.1, 10.2, 10.5
+  useEffect(() => {
+    const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      // 检查焦点是否在输入框中，如果是则不处理快捷键
+      const activeElement = document.activeElement;
+      const isInputFocused = activeElement?.tagName === 'INPUT' || 
+                            activeElement?.tagName === 'TEXTAREA' ||
+                            (activeElement as HTMLElement)?.isContentEditable;
+      
+      // ESC 键退出评论模式 - 需求 9.1
+      if (event.key === 'Escape' && canvasMode === 'comment') {
+        handleExitCommentMode();
+        return;
+      }
+      
+      // Ctrl+G 创建分组 - 需求 10.2
+      if ((event.ctrlKey || event.metaKey) && event.key === 'g' && !event.shiftKey) {
+        if (!isInputFocused) {
+          event.preventDefault();
+          handleCreateGroup();
+          return;
+        }
+      }
+      
+      // Ctrl+Shift+G 解散分组 - 需求 10.5
+      if ((event.ctrlKey || event.metaKey) && event.key === 'G' && event.shiftKey) {
+        if (!isInputFocused) {
+          event.preventDefault();
+          handleUngroupNodes();
+          return;
+        }
+      }
+      
+      // 检查是否按下删除键
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (isInputFocused) {
+          return;
+        }
+        
+        // 获取选中的连线
+        const selectedEdges = edges.filter(edge => edge.selected);
+        
+        if (selectedEdges.length > 0) {
+          event.preventDefault();
+          // 删除选中的连线
+          const selectedEdgeIds = new Set(selectedEdges.map(e => e.id));
+          setEdges(eds => eds.filter(edge => !selectedEdgeIds.has(edge.id)));
+        }
+      }
+    };
+    
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [edges, setEdges, canvasMode, handleExitCommentMode, handleCreateGroup, handleUngroupNodes]);
 
   // 小地图节点颜色
   const miniMapNodeColor = useCallback(
@@ -429,11 +627,50 @@ export function CanvasContainer({
 
     setNodes(nds => [...nds, newNode]);
   }, [screenToFlowPosition, setNodes]);
+  
+  // 点击画布创建评论点 - 需求 9.2
+  const handleCanvasClick = useCallback((event: ReactMouseEvent) => {
+    // 只在评论模式下处理
+    if (canvasMode !== 'comment') {
+      return;
+    }
+    
+    // 检查是否点击在画布空白区域
+    const target = event.target as HTMLElement;
+    const isCanvasPane = target.classList.contains('react-flow__pane');
+    
+    if (!isCanvasPane) {
+      return;
+    }
+    
+    // 获取点击位置（转换为画布坐标）
+    const position = screenToFlowPosition({
+      x: event.clientX,
+      y: event.clientY,
+    });
+    
+    // 创建评论节点
+    const newNode: Node = {
+      id: generateId(),
+      type: 'comment',
+      position: snapPositionToGrid(position, GRID_SIZE),
+      data: getCommentNodeData() as unknown as Record<string, unknown>,
+    };
+    
+    setNodes(nds => [...nds, newNode]);
+    
+    // 创建评论后退出评论模式
+    handleExitCommentMode();
+  }, [canvasMode, screenToFlowPosition, setNodes, handleExitCommentMode]);
 
   return (
     <div 
       ref={reactFlowWrapper}
-      className={`w-full h-full ${isDragOver ? 'ring-2 ring-accent ring-inset' : ''}`}
+      className={`
+        w-full h-full 
+        ${isDragOver ? 'ring-2 ring-accent ring-inset' : ''}
+        ${canvasMode === 'comment' ? 'cursor-pin' : ''}
+      `}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -459,17 +696,39 @@ export function CanvasContainer({
           </div>
         </div>
       )}
+      
+      {/* 评论模式提示 - 需求 9.1 */}
+      {canvasMode === 'comment' && (
+        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 glass rounded-full px-4 py-2 flex items-center gap-2">
+          <svg className="w-4 h-4 text-accent" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z" />
+          </svg>
+          <span className="text-sm text-text">点击画布添加评论</span>
+          <button
+            onClick={handleExitCommentMode}
+            className="ml-2 p-1 rounded-full hover:bg-surface-hover text-text-muted hover:text-text transition-colors"
+            title="退出评论模式 (ESC)"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      )}
 
       <ImageCropProvider onCropConfirm={handleCropConfirm} onCropClear={handleCropClear}>
         <ReactFlow
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           onNodesChange={handleNodesChange}
           onEdgesChange={handleEdgesChange}
           onConnect={handleConnect}
           onDoubleClick={handleDoubleClick}
+          onClick={handleCanvasClick}
           onNodeContextMenu={handleNodeContextMenu}
+          onKeyDown={handleKeyDown}
           // 缩放配置 - 需求 2.1: 10% 到 400%
           minZoom={ZOOM_MIN}
           maxZoom={ZOOM_MAX}
@@ -490,6 +749,12 @@ export function CanvasContainer({
           // 选择配置
           selectNodesOnDrag={false}
           selectionOnDrag={true}
+          // 连线配置 - 需求 8.1, 8.2
+          defaultEdgeOptions={{
+            type: 'labeled',
+            animated: false,
+          }}
+          connectionLineType={ConnectionLineType.Bezier}
           // 其他配置
           proOptions={proOptions}
           className="bg-canvas-bg"
