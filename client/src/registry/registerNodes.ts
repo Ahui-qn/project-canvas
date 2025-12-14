@@ -1,0 +1,81 @@
+/**
+ * 节点注册模块
+ * 
+ * 注册所有内置节点类型到 NodeRegistry
+ * 
+ * 需求: 14.1, 14.2, 14.3
+ */
+
+import { NodeRegistry } from './NodeRegistry';
+import { serializeNode, deserializeNode } from './serializers';
+import { ImageNode } from '../components/nodes/ImageNode';
+import { VideoNode } from '../components/nodes/VideoNode';
+import { RichTextNode } from '../components/nodes/RichTextNode';
+import type { NodeRegistryEntry } from './types';
+
+/**
+ * 图片节点注册配置
+ */
+const imageNodeEntry: NodeRegistryEntry = {
+  type: 'image',
+  component: ImageNode,
+  toolbarActions: ['copy', 'enlarge', 'download', 'comment', 'bringToFront', 'sendToBack', 'delete', 'crop'],
+  serialize: serializeNode,
+  deserialize: deserializeNode,
+};
+
+/**
+ * 视频节点注册配置
+ * 需求: 4.1, 4.2, 4.3, 4.4, 4.5
+ */
+const videoNodeEntry: NodeRegistryEntry = {
+  type: 'video',
+  component: VideoNode,
+  toolbarActions: ['copy', 'enlarge', 'download', 'comment', 'bringToFront', 'sendToBack', 'delete'],
+  serialize: serializeNode,
+  deserialize: deserializeNode,
+};
+
+/**
+ * 富文本节点注册配置
+ * 需求: 5.1, 5.2, 5.3, 5.4, 5.5
+ */
+const richTextNodeEntry: NodeRegistryEntry = {
+  type: 'richtext',
+  component: RichTextNode,
+  toolbarActions: ['copy', 'comment', 'bringToFront', 'sendToBack', 'delete'],
+  serialize: serializeNode,
+  deserialize: deserializeNode,
+};
+
+/**
+ * 注册所有内置节点类型
+ */
+export function registerBuiltInNodes(): void {
+  // 检查是否已注册，避免重复注册
+  if (!NodeRegistry.has('image')) {
+    NodeRegistry.register(imageNodeEntry);
+  }
+  if (!NodeRegistry.has('video')) {
+    NodeRegistry.register(videoNodeEntry);
+  }
+  if (!NodeRegistry.has('richtext')) {
+    NodeRegistry.register(richTextNodeEntry);
+  }
+}
+
+/**
+ * 获取 React Flow 节点类型映射
+ * 用于传递给 ReactFlow 组件的 nodeTypes prop
+ */
+export function getNodeTypes(): Record<string, React.ComponentType<any>> {
+  const nodeTypes: Record<string, React.ComponentType<any>> = {};
+  
+  for (const entry of NodeRegistry.getAll()) {
+    nodeTypes[entry.type] = entry.component;
+  }
+  
+  return nodeTypes;
+}
+
+export { imageNodeEntry, videoNodeEntry };
